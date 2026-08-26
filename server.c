@@ -9,6 +9,76 @@
 
 #define PORT 8000
 
+typedef struct {
+    char method[16];
+    char path[1024];
+    char version[16];
+} HttpRequest;
+
+int parse_request(char *buffer, HttpRequest *req) {
+    int parsed = sscanf(buffer, "%15s %1023s %15s", req->method, req->path, req->version);
+
+    if (parsed == 3) {
+        printf("Method: %s, Path: %s, Version: %s\n", req->method, req->path, req->version);
+    };
+
+    return parsed;
+};
+
+void send_response(int client_fd, char* response, size_t response_size, int flag) {
+    if (send(client_fd, response, response_size, flag) == -1) {
+        perror("send failed");
+        close(client_fd);
+        return;
+    };
+    close(client_fd);
+    return;
+};
+
+char* route_request(HttpRequest *req) {
+    char* response;
+    if (strcmp(req->method, "GET") == 0) {
+        if (strcmp(req->path, "/") == 0) {
+            response = "HTTP/1.1 200 OK\r\n"
+                "Content-Length: 14\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n"
+                "Hello World!\r\n";
+        } else if (strcmp(req->path, "/hello") == 0) {
+            response = "HTTP/1.1 200 OK\r\n"
+                "Content-Length: 8\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n"
+                "Hello!\r\n";
+        } else if (strcmp(req->path, "/about") == 0) {
+            response = "HTTP/1.1 200 OK\r\n"
+                "Content-Length: 8\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n"
+                "About!\r\n";
+        } else if (strcmp(req->path, "/users") == 0) {
+            response = "HTTP/1.1 200 OK\r\n"
+                "Content-Length: 15\r\n"
+                "Content-Type: application/json\r\n"
+                "\r\n"
+                "{\"users\": []}\r\n";
+        } else {
+            response = "HTTP/1.1 404 Not Found\r\n"
+                "Content-Length: 16\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n"
+                "404 Not Found!\r\n";
+        };
+    } else {
+        response = "HTTP/1.1 405 Method Not Allowed\r\n"
+            "Content-Length: 21\r\n"
+            "Content-Type: text/plain\r\n"
+            "\r\n"
+            "Method not allowed!\r\n";
+    };
+    return response;
+};
+
 int main(int argc, char** argv) {
     int server_fd, client_fd;
     struct sockaddr_in address;
@@ -63,17 +133,27 @@ int main(int argc, char** argv) {
 
         printf("Received:\n%s\n", buffer);
 
-        // 7. send a hardcoded response
-        const char *response =
-            "HTTP/1.1 200 OK\r\n"
+        HttpRequest req;
+
+        int parsed = parse_request(buffer, &req);
+
+        char* response;
+
+        if (parsed != 3) {
+            response = "HTTP/1.1 400 Bad Request\r\n"
             "Content-Length: 14\r\n"
+            "Content-Type: text/plain\r\n"
             "\r\n"
-            "Hello World!\r\n";
+            "Bad Request!\r\n";
 
-        send(client_fd, response, strlen(response), 0);
+            send_response(client_fd, response, strlen(response), 0);
+            continue;
+        };
 
-        // 8. close this connection
-        close(client_fd);
+        // 7. send a hardcoded response
+        response = route_request(&req);
+
+        send_response(client_fd, response, strlen(response), 0);
     };
 
     printf("\nShutting down.\n");
