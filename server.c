@@ -15,6 +15,11 @@ typedef struct {
     char version[16];
 } HttpRequest;
 
+typedef struct {
+    char* data;
+    size_t len;
+} Response;
+
 int parse_request(char *buffer, HttpRequest *req) {
     int parsed = sscanf(buffer, "%15s %1023s %15s", req->method, req->path, req->version);
 
@@ -23,6 +28,20 @@ int parse_request(char *buffer, HttpRequest *req) {
     };
 
     return parsed;
+};
+
+char* extract_contentType(char* filename) {
+    char* ext = strrchr(filename, '.'); // find last '.'
+    if (ext == NULL) return "application/octet-stream"; // unknown/no extension
+    if (strcmp(ext, ".html") == 0) {
+        return "text/html";
+    } else if (strcmp(ext, ".css") == 0) {
+        return "text/css";
+    } else if (strcmp(ext, ".png") == 0) {
+        return "image/png";
+    };
+
+    return "application/octet-stream"; // fallback for unrecognized types
 };
 
 void send_response(int client_fd, char* response, size_t response_size, int flag) {
@@ -35,47 +54,120 @@ void send_response(int client_fd, char* response, size_t response_size, int flag
     return;
 };
 
-char* route_request(HttpRequest *req) {
-    char* response;
+Response* route_request(HttpRequest *req) {
+    Response* response = (Response*)malloc(sizeof(Response));
     if (strcmp(req->method, "GET") == 0) {
         if (strcmp(req->path, "/") == 0) {
-            response = "HTTP/1.1 200 OK\r\n"
+            response->data = strdup("HTTP/1.1 200 OK\r\n"
                 "Content-Length: 14\r\n"
                 "Content-Type: text/plain\r\n"
                 "\r\n"
-                "Hello World!\r\n";
+                "Hello World!\r\n");
+            response->len = strlen(response->data);
         } else if (strcmp(req->path, "/hello") == 0) {
-            response = "HTTP/1.1 200 OK\r\n"
+            response->data = strdup("HTTP/1.1 200 OK\r\n"
                 "Content-Length: 8\r\n"
                 "Content-Type: text/plain\r\n"
                 "\r\n"
-                "Hello!\r\n";
+                "Hello!\r\n");
+            response->len = strlen(response->data);
         } else if (strcmp(req->path, "/about") == 0) {
-            response = "HTTP/1.1 200 OK\r\n"
+            response->data = strdup("HTTP/1.1 200 OK\r\n"
                 "Content-Length: 8\r\n"
                 "Content-Type: text/plain\r\n"
                 "\r\n"
-                "About!\r\n";
+                "About!\r\n");
+            response->len = strlen(response->data);
         } else if (strcmp(req->path, "/users") == 0) {
-            response = "HTTP/1.1 200 OK\r\n"
+            response->data = strdup("HTTP/1.1 200 OK\r\n"
                 "Content-Length: 15\r\n"
                 "Content-Type: application/json\r\n"
                 "\r\n"
-                "{\"users\": []}\r\n";
-        } else {
-            response = "HTTP/1.1 404 Not Found\r\n"
-                "Content-Length: 16\r\n"
+                "{\"users\": []}\r\n");
+            response->len = strlen(response->data);
+        }
+        else {
+            char path[1024];
+
+            snprintf(path, sizeof(path), "public%s", req->path);
+
+            if (strstr(path, "..") != NULL) {
+                response->data = strdup("HTTP/1.1 400 Bad Request\r\n"
+                "Content-Length: 14\r\n"
                 "Content-Type: text/plain\r\n"
                 "\r\n"
-                "404 Not Found!\r\n";
+                "Bad Request!\r\n");
+                response->len = strlen(response->data);
+                return response;
+            };
+
+            FILE* file = fopen(path, "rb");
+
+            if (file == NULL) {
+                perror("Error opening file in r mode");
+                response->data = strdup("HTTP/1.1 404 Not Found\r\n"
+                    "Content-Length: 16\r\n"
+                    "Content-Type: text/plain\r\n"
+                    "\r\n"
+                    "404 Not Found!\r\n");
+                response->len = strlen(response->data);
+                return response;
+            };
+
+            char* buffer = NULL;
+
+            fseek(file, 0, SEEK_END);
+            long file_size = ftell(file);
+            fseek(file, 0, SEEK_SET);
+
+            if (file_size == 0) {
+                response->data = strdup("HTTP/1.1 200 OK\r\n"
+                "Content-Length: 0\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n");
+                response->len = strlen(response->data);
+                fclose(file);
+                return response;
+            };
+
+            buffer = (char*)malloc((file_size + 1) * sizeof(char));
+
+            fread(buffer, sizeof(char), file_size, file);
+            char* header = "HTTP/1.1 200 OK\r\n";
+
+            char content_length[255];
+
+            snprintf(content_length, sizeof(content_length), "Content-Length: %ld\r\n",file_size);
+
+            char content_type[255];
+
+            snprintf(content_type, sizeof(content_type), "Content-Type: %s\r\n", extract_contentType(req->path));
+
+            char headers[600];
+
+            int headers_len = snprintf(headers, sizeof(headers), "%s%s%s\r\n",header,content_length,content_type);
+
+            size_t total_len = headers_len + file_size;
+
+            response->data = (char*)malloc(total_len * sizeof(char));
+
+            memcpy(response->data, headers, headers_len);
+            memcpy(response->data + headers_len, buffer, file_size);
+
+            response->len = total_len;
+
+            free(buffer);
+            fclose(file);
         };
     } else {
-        response = "HTTP/1.1 405 Method Not Allowed\r\n"
+        response->data = strdup("HTTP/1.1 405 Method Not Allowed\r\n"
             "Content-Length: 21\r\n"
             "Content-Type: text/plain\r\n"
             "\r\n"
-            "Method not allowed!\r\n";
+            "Method not allowed!\r\n");
+        response->len = strlen(response->data);
     };
+
     return response;
 };
 
@@ -137,23 +229,24 @@ int main(int argc, char** argv) {
 
         int parsed = parse_request(buffer, &req);
 
-        char* response;
-
         if (parsed != 3) {
-            response = "HTTP/1.1 400 Bad Request\r\n"
+            char* response = strdup("HTTP/1.1 400 Bad Request\r\n"
             "Content-Length: 14\r\n"
             "Content-Type: text/plain\r\n"
             "\r\n"
-            "Bad Request!\r\n";
+            "Bad Request!\r\n");
 
             send_response(client_fd, response, strlen(response), 0);
+            free(response);
             continue;
         };
 
         // 7. send a hardcoded response
-        response = route_request(&req);
+        Response* response = route_request(&req);
 
-        send_response(client_fd, response, strlen(response), 0);
+        send_response(client_fd, response->data, response->len, 0);
+        free(response->data);
+        free(response);
     };
 
     printf("\nShutting down.\n");
