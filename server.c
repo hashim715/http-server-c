@@ -13,6 +13,8 @@ typedef struct {
     char method[16];
     char path[1024];
     char version[16];
+    int content_length;
+    char* body;
 } HttpRequest;
 
 typedef struct {
@@ -23,11 +25,11 @@ typedef struct {
 int parse_request(char *buffer, HttpRequest *req) {
     int parsed = sscanf(buffer, "%15s %1023s %15s", req->method, req->path, req->version);
 
-    if (parsed == 3) {
-        printf("Method: %s, Path: %s, Version: %s\n", req->method, req->path, req->version);
+    if (parsed != 3) {
+        return 0;
     };
 
-    return parsed;
+    return 1;
 };
 
 char* extract_contentType(char* filename) {
@@ -54,7 +56,7 @@ void send_response(int client_fd, char* response, size_t response_size, int flag
     return;
 };
 
-Response* route_request(HttpRequest *req) {
+Response* route_request(HttpRequest *req, char* raw_buffer) {
     Response* response = (Response*)malloc(sizeof(Response));
     if (strcmp(req->method, "GET") == 0) {
         if (strcmp(req->path, "/") == 0) {
@@ -159,6 +161,52 @@ Response* route_request(HttpRequest *req) {
             free(buffer);
             fclose(file);
         };
+    } else if (strcmp(req->method, "POST") == 0) {
+        if (strcmp(req->path, "/users") == 0) {
+            char* pointer = strstr(raw_buffer, "Content-Length");
+
+            if (pointer == NULL) {
+                response->data = strdup("HTTP/1.1 400 Bad Request\r\n"
+                "Content-Length: 14\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n"
+                "Bad Request!\r\n");
+                response->len = strlen(response->data);
+                return response;
+            };
+
+            char content_length[25];
+            sscanf(pointer, "Content-Length: %24s", content_length);
+            req->content_length = atoi(content_length);
+
+            pointer = strstr(raw_buffer, "{");
+            if (pointer == NULL) {
+                response->data = strdup("HTTP/1.1 400 Bad Request\r\n"
+                "Content-Length: 14\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n"
+                "Bad Request!\r\n");
+                response->len = strlen(response->data);
+                return response;
+            };
+            
+            req->body = pointer;
+            response->data = strdup("HTTP/1.1 201 Created\r\n"
+                "Content-Length: 15\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n"
+                "User Created!\r\n");
+            printf("%d\n", req->content_length);
+            printf("%s\n", req->body);
+            response->len = strlen(response->data);
+        } else {
+            response->data = strdup("HTTP/1.1 404 Not Found\r\n"
+                "Content-Length: 16\r\n"
+                "Content-Type: text/plain\r\n"
+                "\r\n"
+                "404 Not Found!\r\n");
+            response->len = strlen(response->data);
+        }
     } else {
         response->data = strdup("HTTP/1.1 405 Method Not Allowed\r\n"
             "Content-Length: 21\r\n"
@@ -229,7 +277,7 @@ int main(int argc, char** argv) {
 
         int parsed = parse_request(buffer, &req);
 
-        if (parsed != 3) {
+        if (parsed != 1) {
             char* response = strdup("HTTP/1.1 400 Bad Request\r\n"
             "Content-Length: 14\r\n"
             "Content-Type: text/plain\r\n"
@@ -242,7 +290,7 @@ int main(int argc, char** argv) {
         };
 
         // 7. send a hardcoded response
-        Response* response = route_request(&req);
+        Response* response = route_request(&req, buffer);
 
         send_response(client_fd, response->data, response->len, 0);
         free(response->data);
