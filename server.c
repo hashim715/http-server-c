@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include<sys/socket.h>
 #include <arpa/inet.h>
+#include <pthread.h>
 
 #define PORT 8000
 
@@ -21,6 +22,8 @@ typedef struct {
     char* data;
     size_t len;
 } Response;
+
+pthread_mutex_t print_lock = PTHREAD_MUTEX_INITIALIZER;
 
 int parse_request(char *buffer, HttpRequest *req) {
     int parsed = sscanf(buffer, "%15s %1023s %15s", req->method, req->path, req->version);
@@ -196,8 +199,10 @@ Response* route_request(HttpRequest *req, char* raw_buffer) {
                 "Content-Type: text/plain\r\n"
                 "\r\n"
                 "User Created!\r\n");
+            pthread_mutex_lock(&print_lock);
             printf("%d\n", req->content_length);
             printf("%s\n", req->body);
+            pthread_mutex_unlock(&print_lock);
             response->len = strlen(response->data);
         } else {
             response->data = strdup("HTTP/1.1 404 Not Found\r\n"
@@ -217,6 +222,50 @@ Response* route_request(HttpRequest *req, char* raw_buffer) {
     };
 
     return response;
+};
+
+void* handle_client(void* arg) {
+    int client_fd = *(int*)arg;
+    free(arg);  // done with this heap allocation, free it immediately
+
+    // 6. read the request (you can ignore its content for now)
+    char buffer[4096] = {0};
+    int n = recv(client_fd, buffer, sizeof(buffer) - 1, 0);
+
+    if (n <= 0) {
+        close(client_fd);
+        return NULL; // client disconnected or error — skip to next iteration
+    };
+    buffer[n] = '\0';  // null-terminate only the actual received bytes
+
+    pthread_mutex_lock(&print_lock);
+    printf("Received:\n%s\n", buffer);
+    pthread_mutex_unlock(&print_lock);
+
+    HttpRequest req;
+
+    int parsed = parse_request(buffer, &req);
+
+    if (parsed != 1) {
+        char* response = strdup("HTTP/1.1 400 Bad Request\r\n"
+        "Content-Length: 14\r\n"
+        "Content-Type: text/plain\r\n"
+        "\r\n"
+        "Bad Request!\r\n");
+
+        send_response(client_fd, response, strlen(response), 0);
+        free(response);
+        return NULL;
+    };
+
+    // 7. send a hardcoded response
+    Response* response = route_request(&req, buffer);
+
+    send_response(client_fd, response->data, response->len, 0);
+    free(response->data);
+    free(response);
+
+    return NULL;
 };
 
 int main(int argc, char** argv) {
@@ -261,40 +310,19 @@ int main(int argc, char** argv) {
             perror("accept"); continue;
         };
 
-        // 6. read the request (you can ignore its content for now)
-        char buffer[4096] = {0};
-        int n = recv(client_fd, buffer, sizeof(buffer) - 1, 0);
+        int* client_fd_pointer = (int*)malloc(sizeof(int));
+        *client_fd_pointer = client_fd;
 
-        if (n <= 0) {
+        pthread_t tid;
+
+        if (pthread_create(&tid, NULL, handle_client, client_fd_pointer) != 0) {
+            perror("pthread_create");
+            free(client_fd_pointer);
             close(client_fd);
-            continue; // client disconnected or error — skip to next iteration
-        };
-        buffer[n] = '\0';  // null-terminate only the actual received bytes
-
-        printf("Received:\n%s\n", buffer);
-
-        HttpRequest req;
-
-        int parsed = parse_request(buffer, &req);
-
-        if (parsed != 1) {
-            char* response = strdup("HTTP/1.1 400 Bad Request\r\n"
-            "Content-Length: 14\r\n"
-            "Content-Type: text/plain\r\n"
-            "\r\n"
-            "Bad Request!\r\n");
-
-            send_response(client_fd, response, strlen(response), 0);
-            free(response);
             continue;
         };
 
-        // 7. send a hardcoded response
-        Response* response = route_request(&req, buffer);
-
-        send_response(client_fd, response->data, response->len, 0);
-        free(response->data);
-        free(response);
+        pthread_detach(tid);
     };
 
     printf("\nShutting down.\n");

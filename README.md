@@ -17,6 +17,9 @@ A minimal HTTP server written from scratch in C using POSIX sockets, built as a 
   with `400 Bad Request` before the file is opened
 - `404 Not Found` for missing files, `405 Method Not Allowed` for
   unsupported methods, `400 Bad Request` for unparseable requests
+- Concurrent client handling — each connection is served on its own
+  thread (`pthread_create`/`pthread_detach`), with a mutex guarding
+  shared console output
 - `SO_REUSEADDR` so the server can restart immediately without "Address already in use" errors
 
 ## Build
@@ -47,7 +50,7 @@ Stop the server with Ctrl+C.
 ## Status
 
 Work in progress. Currently supports basic routing, static file serving,
-content-type detection, and a minimal POST /users route with body parsing.
-Not yet implemented: actually storing/using POST body data, URL decoding,
-general HTTP header parsing, keep-alive/persistent connections, and
-concurrent client handling (requests are currently handled one at a time).
+content-type detection, a minimal POST /users route with body parsing, and
+concurrent client handling via one thread per connection. Not yet
+implemented: actually storing/using POST body data, URL decoding,
+general HTTP header parsing, and keep-alive/persistent connections.
