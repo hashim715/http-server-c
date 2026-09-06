@@ -271,7 +271,7 @@ void* handle_client(void* arg) {
 int main(int argc, char** argv) {
     int server_fd, client_fd;
     struct sockaddr_in address;
-    int addrlen = sizeof(address);
+    size_t addrlen = sizeof(address);
 
     // 1. create socket
     server_fd = socket(AF_INET, SOCK_STREAM, 0);
